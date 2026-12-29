@@ -1,7 +1,7 @@
 # InkBook server
 
 Express 5 + Mongoose API for InkBook. It stores the notebook in MongoDB Atlas, images on
-ImageKit, and calls Google Gemini for scan conversion and chapter summaries. Design
+ImageKit, and calls Google Gemini for scan conversion, chapter summaries and page chat. Design
 decisions and data shapes are in [`../SPEC.md`](../SPEC.md).
 
 ## Run locally
@@ -42,6 +42,7 @@ Any local process — the server or a script — exits with an error if it would
 | `POST /api/uploads` | multipart `file` (image, ≤ 10 MB) | `201 { url }` (ImageKit URL) |
 | `POST /api/ai/convert-scan` | multipart `file` | `{ title, body, formula, tip, diagram, transcript, scanUrl }` |
 | `POST /api/ai/summarize-chapter` | `{ chapterName, topics: [{ name, text }] }` | `{ topics: [{ name, points }] }` |
+| `POST /api/ai/chat` | `{ topicName, path, pageText, messages: [{ role: "user" \| "model", text }] }` | `{ reply }` (Markdown); 429 when the Gemini limit is reached, 502 when it fails |
 
 Errors are JSON `{ error }`. JSON bodies are capped at 25 MB because each save sends the whole notebook.
 
