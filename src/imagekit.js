@@ -43,9 +43,9 @@ async function storeImage(file) {
  * Deletion propagation. The client owns the notebook state, so the server
  * learns an image was deleted by diffing references on save. Every upload is
  * indexed (url -> fileId). An image that was referenced on the previous save
- * and is now gone (its topic/chapter/subject was deleted) is removed from
- * ImageKit immediately — ↩ Undo of such a deletion restores the block but not
- * the image file. Fresh uploads that were never saved into a note keep an
+ * and is now gone (taken off its page, or its page was deleted from the Trash)
+ * is removed from ImageKit immediately — ↩ Undo of taking it off the page
+ * restores the block but not the image file. Fresh uploads that were never saved into a note keep an
  * `unreferencedSince` stamp and are only cleaned up after GRACE_MS, so an
  * upload in flight isn't deleted before its save lands.
  */
@@ -89,8 +89,8 @@ async function collectGarbage(state) {
         keep.push({ ...entry, unreferencedSince: null }); // in use
       } else {
         const since = entry.unreferencedSince;
-        // No stamp means the image was referenced on the last save — its
-        // note was just deleted, so remove the file right away. Stamped
+        // No stamp means the image was referenced on the last save and has
+        // just been deleted for good, so remove the file right away. Stamped
         // entries are unsaved uploads still inside their grace window.
         if (!since || new Date(since).getTime() <= cutoff) {
           try {

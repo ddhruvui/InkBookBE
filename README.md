@@ -1,8 +1,8 @@
 # InkBook server
 
 Express 5 + Mongoose API for InkBook. It stores the notebook in MongoDB Atlas, images on
-ImageKit, and calls Google Gemini for scan conversion, chapter summaries and page chat. Design
-decisions and data shapes are in [`../SPEC.md`](../SPEC.md).
+ImageKit, and calls Google Gemini for scan conversion, chapter summaries, page names and page chat.
+Design decisions and data shapes are in [`../SPEC.md`](../SPEC.md).
 
 ## Run locally
 
@@ -37,11 +37,12 @@ Any local process — the server or a script — exits with an error if it would
 | Method & path | Body | Response |
 | --- | --- | --- |
 | `GET /api/health` | — | `{ ok: true }` |
-| `GET /api/state` | — | `{ subjects, important, version }` |
-| `PUT /api/state` | `{ subjects, important, baseVersion }` | `{ ok, savedAt, version }`; 409 on a stale `baseVersion` or an empty payload over existing data |
+| `GET /api/state` | — | `{ subjects, trash, important, version }` |
+| `PUT /api/state` | `{ subjects, important, trash?, baseVersion }` | `{ ok, savedAt, version }`; without `trash` the Trash stays as it is; 409 on a stale `baseVersion` or an empty payload over existing data |
 | `POST /api/uploads` | multipart `file` (image, ≤ 10 MB) | `201 { url }` (ImageKit URL) |
-| `POST /api/ai/convert-scan` | multipart `file` | `{ title, body, formula, tip, diagram, transcript, scanUrl }` |
+| `POST /api/ai/convert-scan` | multipart `file` | `{ title, body, formula, tip, diagram, transcript }`; `body` is the page line by line, as a text block stores it, with headings in bold; 429 and 502 as below |
 | `POST /api/ai/summarize-chapter` | `{ chapterName, topics: [{ name, text }] }` | `{ topics: [{ name, points }] }` |
+| `POST /api/ai/suggest-names` | `{ pageText, taken: [name] }` | `{ names }`, up to 4, best first; 429 and 502 as below |
 | `POST /api/ai/chat` | `{ topicName, path, pageText, messages: [{ role: "user" \| "model", text }] }` | `{ reply }` (Markdown); 429 when the Gemini limit is reached, 502 when it fails |
 
 Errors are JSON `{ error }`. JSON bodies are capped at 25 MB because each save sends the whole notebook.
@@ -53,7 +54,7 @@ Errors are JSON `{ error }`. JSON bodies are capped at 25 MB because each save s
 - `src/model.js` — the single `InkBook` collection model (`kind`-discriminated docs)
 - `src/routes.js` — state, uploads, health routes; save versioning
 - `src/upload.js` — multer in-memory image upload
-- `src/imagekit.js` — ImageKit upload + garbage collection of unreferenced images
+- `src/imagekit.js` — ImageKit upload + garbage collection of images neither the notebook nor the Trash uses
 - `src/ai.js` — Gemini routes and server-side SVG sanitizing
 
 ## Scripts
@@ -98,4 +99,5 @@ node scripts/migrate-v1.js
 
 Deployed on Vercel. Set the same environment variables in the Vercel project; `MONGO_DB_NAME`
 can be left unset there (it defaults to `InkBook`). Point the client's `VITE_API_URL` at the
-deployment URL.
+deployment URL. When both changed, deploy the server first: the client may send data (such as the
+Trash) that an older server drops.

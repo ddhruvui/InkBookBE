@@ -19,6 +19,12 @@ async function currentVersion() {
   return (meta && meta.version) || 0;
 }
 
+// What was deleted, in the shape of the notebook (see model.js).
+async function loadTrash() {
+  const docs = await InkDoc.find({ kind: 'trash' }).sort({ position: 1 }).lean();
+  return docs.map((doc) => doc.subject);
+}
+
 router.use('/ai', aiRoutes);
 
 router.get('/health', (req, res) => {
@@ -28,13 +34,15 @@ router.get('/health', (req, res) => {
 router.get(
   '/state',
   wrap(async (req, res) => {
-    const [subjects, marksDoc, version] = await Promise.all([
+    const [subjects, trash, marksDoc, version] = await Promise.all([
       InkDoc.find({ kind: 'subject' }).sort({ position: 1 }).lean(),
+      loadTrash(),
       InkDoc.findById(MARKS_ID).lean(),
       currentVersion(),
     ]);
     res.json({
       subjects: subjects.map(({ kind, createdAt, updatedAt, __v, ...subject }) => subject),
+      trash,
       important: (marksDoc && marksDoc.marks) || [],
       version,
     });
@@ -44,11 +52,13 @@ router.get(
 router.put(
   '/state',
   wrap(async (req, res) => {
-    const { subjects, important, baseVersion } = req.body ?? {};
-    if (!Array.isArray(subjects) || !Array.isArray(important)) {
-      return res.status(400).json({ error: 'Body must be { subjects: [], important: [] }' });
+    // `trash` is only sent when it changed. Without it the Trash stays as it is, so a
+    // client that doesn't know about the Trash can't empty it.
+    const { subjects, important, trash, baseVersion } = req.body ?? {};
+    if (!Array.isArray(subjects) || !Array.isArray(important) || !Array.isArray(trash ?? [])) {
+      return res.status(400).json({ error: 'Body must be { subjects: [], important: [], trash?: [] }' });
     }
-    for (const subject of subjects) {
+    for (const subject of [...subjects, ...(trash ?? [])]) {
       if (!subject || typeof subject._id !== 'string' || !subject._id) {
         return res.status(400).json({ error: 'Every subject needs a string _id' });
       }
@@ -62,24 +72,26 @@ router.put(
       });
     }
     // A client that failed to load starts with an empty notebook; never let
-    // that snapshot erase real data.
-    if (!subjects.length && (await InkDoc.countDocuments({ kind: 'subject' })) > 0) {
+    // that snapshot erase real data. (Moving the last subject to the Trash is fine.)
+    if (!subjects.length && !trash && (await InkDoc.countDocuments({ kind: 'subject' })) > 0) {
       return res.status(409).json({
         error: 'Refusing to erase all notes — reload to get the latest data first.',
         version,
       });
     }
 
-    const keepIds = subjects.map((s) => s._id);
-    const ops = subjects.map((subject, index) => ({
-      replaceOne: {
-        filter: { _id: subject._id },
-        replacement: { ...subject, kind: 'subject', position: index },
-        upsert: true,
-      },
+    const docs = [
+      ...(trash ?? []).map((subject, position) => ({ _id: `trash:${subject._id}`, kind: 'trash', position, subject })),
+      ...subjects.map((subject, position) => ({ ...subject, kind: 'subject', position })),
+    ];
+    const ops = docs.map((doc) => ({
+      replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true },
     }));
+    // After the writes, so a subject on its way to or from the Trash is never in neither.
     ops.push({
-      deleteMany: { filter: { kind: 'subject', _id: { $nin: keepIds } } },
+      deleteMany: {
+        filter: { kind: { $in: trash ? ['subject', 'trash'] : ['subject'] }, _id: { $nin: docs.map((doc) => doc._id) } },
+      },
     });
     ops.push({
       replaceOne: {
@@ -96,12 +108,12 @@ router.put(
       },
     });
 
-    await InkDoc.bulkWrite(ops, { ordered: true });
+    const [inTrash] = await Promise.all([trash ?? loadTrash(), InkDoc.bulkWrite(ops, { ordered: true })]);
     res.json({ ok: true, savedAt: new Date().toISOString(), version: version + 1 });
 
     // Fire-and-forget: delete ImageKit files no longer referenced anywhere in
-    // the saved state (unsaved fresh uploads get a grace window).
-    imagekit.collectGarbage({ subjects, important });
+    // the saved state or the Trash (unsaved fresh uploads get a grace window).
+    imagekit.collectGarbage({ subjects, important, trash: inTrash });
   })
 );
 
